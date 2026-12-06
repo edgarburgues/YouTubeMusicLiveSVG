@@ -176,8 +176,10 @@ dist
 
 # Finder (MacOS) folder config
 .DS_Store
-.env.example
 out.txt
 prompt-creator.py
-tests
 promptCreator.py
+.review/
+browser.json
+.env.*
+!.env.example

@@ -1,9 +1,7 @@
 import { escape } from "html-escaper";
-import { logger } from "./logger.js";
 import type { Response } from "express";
 
-// Función para establecer headers anti-caché agresivos
-function setAggressiveNoCacheHeaders(res: Response) {
+export function setAggressiveNoCacheHeaders(res: Response) {
   res.setHeader("Cache-Control", "no-store, no-cache, must-revalidate, proxy-revalidate, max-age=0");
   res.setHeader("Pragma", "no-cache");
   res.setHeader("Expires", "0");
@@ -12,248 +10,128 @@ function setAggressiveNoCacheHeaders(res: Response) {
   res.setHeader("X-Timestamp", Date.now().toString());
 }
 
-function generateBarsSvg(color: string, barCount: number = 10, barSpeed: number = 1): string {
-  logger.debug(`Generating bars SVG color=${color} bars=${barCount} speed=${barSpeed}`);
-  const bars: string[] = [];
-  for (let i = 0; i < barCount; i++) {
-    const beginTime = (Math.random() * 1.5).toFixed(2);
-    bars.push(
-      `<rect x="${200 + i * 25}" y="170" width="20" height="0" fill="${color}">
-         <animate attributeName="height" values="0;50;0" dur="${barSpeed}s" repeatCount="indefinite" begin="${beginTime}s"/>
-         <animate attributeName="y" values="170;120;170" dur="${barSpeed}s" repeatCount="indefinite" begin="${beginTime}s"/>
-       </rect>`
-    );
+const sans = "'Segoe UI', Arial, sans-serif";
+const display = "'Arial Narrow', 'Segoe UI', Arial, sans-serif";
+const mono = "'Courier New', monospace";
+const graphemes = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+
+function caption(text: string, x: number, baseline: number, width: number, size: number, isTitle: boolean) {
+  // Estimate advances in em units so a wide glyph consumes more space than an i.
+  // Reserve room for the ellipsis and constrain truncated lines to the available width.
+  let used = 0;
+  let visible = "";
+  let withEllipsis = "";
+  let clipped = false;
+  for (const { segment } of graphemes.segment(text)) {
+    const advance = /[MW@%]|[^\u0000-\u024f]/u.test(segment) ? 1.05
+      : /[iljI.,'!\s]/.test(segment) ? 0.32 : /[A-Z]/.test(segment) ? 0.76 : 0.57;
+    used += advance * size;
+    if (used > width) { clipped = true; break; }
+    visible += segment;
+    if (used <= width - size) withEllipsis = visible;
   }
-  return bars.join("\n");
+  const length = clipped || used > width * 0.94 ? ` textLength="${width}" lengthAdjust="spacingAndGlyphs"` : "";
+  return `<text x="${x}" y="${baseline}" font-size="${size}" font-family="${isTitle ? display : sans}" font-weight="${isTitle ? 800 : 450}" letter-spacing="${isTitle ? -1.1 : 0}"${length}>${escape(clipped ? visible.trimEnd() + "…" : visible)}</text>`;
 }
 
-function truncate(input: string, max: number, tail = "...") {
-  return input.length > max ? input.slice(0, Math.max(0, max - tail.length)) + tail : input;
+function status(x: number, y: number) {
+  return `<circle cx="${x+3}" cy="${y-3.5}" r="3" fill="var(--accent)"/><text x="${x+13}" y="${y}" font-family="${mono}" font-size="10" font-weight="bold" letter-spacing="1.4">LAST PLAYED</text>`;
 }
 
-function generateSvgContent(
-  title: string,
-  author: string,
-  imgBase64Url: string,
-  color1: string,
-  color2: string,
-  barCount: number = 12,
-  barSpeed: number = 0.8
-): string {
-  logger.debug(`Generating SVG content`);
-  const t = truncate(title, 24);
-  const a = truncate(author, 32);
-  const cacheBust = Date.now();
+function imprint(x: number, y: number) {
+  return `<g transform="translate(${x} ${y})"><circle r="6.5" cx="7" cy="-4" fill="none" stroke="currentColor"/><circle r="4.4" cx="7" cy="-4" fill="currentColor"/><path d="M6 -6.4 9.5 -4 6 -1.6Z" fill="var(--paper)"/><text x="18" font-family="${sans}" font-size="11" font-weight="600">YouTube Music</text></g>`;
+}
 
-  // Generar barras de ecualizador mejoradas
-  const bars: string[] = [];
-  for (let i = 0; i < barCount; i++) {
-    const x = 200 + i * 21;
-    const delay = (Math.random() * 1.2).toFixed(2);
-    const height1 = Math.floor(Math.random() * 30 + 20);
-    const height2 = Math.floor(Math.random() * 40 + 30);
-    const height3 = Math.floor(Math.random() * 25 + 15);
-    
-    bars.push(
-      `<rect x="${x}" y="170" width="16" height="0" fill="${color1}" rx="2" opacity="0.9">
-         <animate attributeName="height" values="0;${height1};${height2};${height3};0" dur="${barSpeed}s" repeatCount="indefinite" begin="${delay}s"/>
-         <animate attributeName="y" values="170;${170-height1};${170-height2};${170-height3};170" dur="${barSpeed}s" repeatCount="indefinite" begin="${delay}s"/>
-       </rect>`
-    );
+function waveform(x: number, center: number, width: number, count: number, speed: number) {
+  const pattern = [0.27, 0.48, 0.37, 0.78, 1, 0.67, 0.35, 0.58, 0.88, 0.63, 0.42, 0.24];
+  const bars = Math.max(0, Math.min(64, Math.trunc(count)));
+  const step = width / Math.max(bars, 1);
+  return Array.from({ length: bars }, (_, i) => {
+    const height = 24 * pattern[i % pattern.length];
+    return `<rect class="bar" x="${(x + i * step).toFixed(2)}" y="${center - height / 2}" width="${Math.min(4.5, step * 0.58)}" height="${height}" rx="1" style="animation-duration:${Math.max(0.1, speed)}s;animation-delay:-${(i * 0.17).toFixed(2)}s"/>`;
+  }).join("");
+}
+
+type Variant = "sleeve" | "portrait" | "record";
+function render(variant: Variant, title: string, artist: string, cover: string, color1: string, color2: string, bars: number, speed: number) {
+  const portrait = variant === "portrait";
+  const record = variant === "record";
+  const width = portrait ? 200 : 500;
+  const height = portrait ? 250 : 200;
+  const paper = "#10131a";
+  const ink = "#fcfaf6";
+  // Mix the second ink with white to keep thin marks visible on dark sleeves.
+  const rgb = color2.match(/^#([0-9a-f]{6})$/i)?.[1] ?? "dae1ee";
+  const accent = "#" + [0, 2, 4].map(i =>
+    Math.round(parseInt(rgb.slice(i, i + 2), 16) * 0.72 + 255 * 0.28).toString(16).padStart(2, "0")
+  ).join("");
+  const id = "s" + crypto.randomUUID();
+  const coverImage = (x: number, y: number, side: number) =>
+    `<image x="${x}" y="${y}" width="${side}" height="${side}" href="${escape(cover)}" preserveAspectRatio="xMidYMid slice"/>`;
+  let body: string;
+  if (portrait) {
+    body = `${coverImage(-14, -5, 228)}
+      <rect width="200" height="250" fill="url(#${id}-fade)"/>
+      <g fill="var(--accent)">${waveform(15, 151, 51, bars, speed)}</g>
+      ${status(15, 176)}
+      ${caption(title, 14, 209, 171, 29, true)}
+      <g fill="#e0e0df">${caption(artist, 16, 231, 167, 14, false)}</g>`;
+  } else {
+    let artwork: string;
+    if (record) {
+      const grooves = Array.from({ length: 22 }, (_, i) =>
+        `<circle cx="92" cy="98" r="${42 + i * 2.85}" fill="none" stroke="#e0e3e7" stroke-opacity="${i % 5 === 0 ? 0.3 : 0.12}" stroke-width=".8"/>`).join("");
+      artwork = `<circle cx="92" cy="102" r="110" fill="#06070a"/>
+        <circle cx="92" cy="98" r="105" fill="url(#${id}-disc)" stroke="#75747b" stroke-width="1"/>${grooves}
+        <g class="spin" style="transform-origin:92px 98px" clip-path="url(#${id}-label)">${coverImage(54, 60, 76)}</g>
+        <circle cx="92" cy="98" r="4" fill="#0a0a0e" stroke="#c5c6c5" stroke-width="1.5"/>
+        <path d="M183 13 171 86 151 115" fill="none" stroke="#08090c" stroke-width="7" stroke-linecap="round"/>
+        <path d="M182 11 170 84 150 113" fill="none" stroke="#c1c0bc" stroke-width="3" stroke-linecap="round"/>
+        <path d="m151 107 -11 14" stroke="#f4ead6" stroke-width="6"/><circle cx="182" cy="11" r="8" fill="#484a4b" stroke="#c8c6c2"/>`;
+    } else {
+      artwork = `<g transform="rotate(5 99 100)"><rect x="24" y="21" width="157" height="157" rx="3" fill="var(--accent)"/></g>
+        <g transform="rotate(-4 99 100)"><rect x="18" y="21" width="160" height="162" fill="#05060a" opacity=".55"/>
+        ${coverImage(18, 19, 160)}<rect x="18.5" y="19.5" width="159" height="159" stroke="#fff" stroke-opacity=".28" fill="none"/></g>`;
+    }
+    const x = record ? 218 : 203;
+    body = `<rect width="500" height="200" fill="url(#${id}-tint)"/>
+      <rect width="500" height="200" fill="url(#${id}-shade)"/>
+      ${artwork}
+      ${status(x, 38)}
+      ${caption(title, x-2, 101, 479-x, 36, true)}
+      <g fill="#dedfea">${caption(artist, x, 127, 479-x, 16, false)}</g>
+      ${imprint(x, 174)}
+      <g fill="var(--accent)">${waveform(381, 169, 97, bars, speed)}</g>`;
   }
-
-  return `
-<svg width="500" height="200" xmlns="http://www.w3.org/2000/svg" data-cache-bust="${cacheBust}">
-  <defs>
-    <!-- Gradiente principal más vibrante -->
-    <linearGradient id="bgGrad-${cacheBust}" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:${color1};stop-opacity:1" />
-      <stop offset="50%" style="stop-color:${color2};stop-opacity:0.9" />
-      <stop offset="100%" style="stop-color:${color1};stop-opacity:0.8" />
-    </linearGradient>
-    
-    <!-- Overlay brillante -->
-    <linearGradient id="shineGrad-${cacheBust}" x1="0%" y1="0%" x2="0%" y2="100%">
-      <stop offset="0%" style="stop-color:white;stop-opacity:0.15" />
-      <stop offset="100%" style="stop-color:white;stop-opacity:0" />
-    </linearGradient>
-    
-    <!-- Sombra más suave -->
-    <filter id="shadow-${cacheBust}" x="-50%" y="-50%" width="200%" height="200%">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="4"/>
-      <feOffset dx="0" dy="3" result="offsetblur"/>
-      <feComponentTransfer>
-        <feFuncA type="linear" slope="0.5"/>
-      </feComponentTransfer>
-      <feMerge>
-        <feMergeNode/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-    
-    <!-- Sombra para la imagen -->
-    <filter id="imageShadow-${cacheBust}">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="8"/>
-      <feOffset dx="0" dy="4" result="offsetblur"/>
-      <feComponentTransfer>
-        <feFuncA type="linear" slope="0.6"/>
-      </feComponentTransfer>
-      <feMerge>
-        <feMergeNode/>
-        <feMergeNode in="SourceGraphic"/>
-      </feMerge>
-    </filter>
-    
-    <!-- Máscara redondeada para la imagen -->
-    <mask id="imgMask-${cacheBust}">
-      <rect x="20" y="20" width="160" height="160" rx="12" ry="12" fill="white"/>
-    </mask>
-    
-    <!-- Gradiente para borde brillante de la imagen -->
-    <linearGradient id="borderGrad-${cacheBust}" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:white;stop-opacity:0.3" />
-      <stop offset="100%" style="stop-color:white;stop-opacity:0.1" />
-    </linearGradient>
-  </defs>
-  
-  <!-- Fondo con gradiente -->
-  <rect width="100%" height="100%" fill="url(#bgGrad-${cacheBust})" rx="16" ry="16"/>
-  
-  <!-- Overlay brillante sutil -->
-  <rect width="100%" height="100%" fill="url(#shineGrad-${cacheBust})" rx="16" ry="16"/>
-  
-  <!-- Decoración circular de fondo -->
-  <circle cx="450" cy="30" r="60" fill="white" opacity="0.05"/>
-  <circle cx="480" cy="180" r="40" fill="white" opacity="0.03"/>
-  
-  <!-- Sombra de la imagen -->
-  <rect x="20" y="20" width="160" height="160" rx="12" ry="12" fill="black" opacity="0.2" filter="url(#imageShadow-${cacheBust})"/>
-  
-  <!-- Imagen del álbum -->
-  <image href="${imgBase64Url}" x="20" y="20" height="160" width="160" mask="url(#imgMask-${cacheBust})" preserveAspectRatio="xMidYMid slice"/>
-  
-  <!-- Borde brillante sobre la imagen -->
-  <rect x="20" y="20" width="160" height="160" rx="12" ry="12" fill="none" stroke="url(#borderGrad-${cacheBust})" stroke-width="2" opacity="0.6"/>
-  
-  <!-- Línea decorativa -->
-  <line x1="200" y1="115" x2="475" y2="115" stroke="white" stroke-width="1" opacity="0.15"/>
-  
-  <!-- Título de la canción -->
-  <text x="205" y="65" font-family="'Segoe UI', Arial, sans-serif" font-size="26" font-weight="600" fill="white" filter="url(#shadow-${cacheBust})">
-    ${escape(t)}
-  </text>
-  
-  <!-- Artista -->
-  <text x="205" y="95" font-family="'Segoe UI', Arial, sans-serif" font-size="18" font-weight="400" fill="white" opacity="0.9" filter="url(#shadow-${cacheBust})">
-    ${escape(a)}
-  </text>
-  
-  <!-- Barras de ecualizador mejoradas -->
-  ${bars.join("\n  ")}
-  
-  <!-- Icono de reproducción animado -->
-  <g transform="translate(200, 130)">
-    <circle cx="12" cy="12" r="12" fill="white" opacity="0.2">
-      <animate attributeName="opacity" values="0.2;0.4;0.2" dur="2s" repeatCount="indefinite"/>
-    </circle>
-    <polygon points="9,7 9,17 17,12" fill="white" opacity="0.9"/>
-  </g>
-  
-  <!-- Texto "NOW PLAYING" -->
-  <text x="230" y="142" font-family="'Segoe UI', Arial, sans-serif" font-size="11" font-weight="600" fill="white" opacity="0.7" letter-spacing="1">
-    NOW PLAYING
-  </text>
-</svg>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="0 0 ${width} ${height}" role="img" aria-labelledby="${id}-title" style="--paper:${paper};--accent:${accent};color:${ink}" fill="${ink}">
+    <title id="${id}-title">${escape(title)} — ${escape(artist)} · Last played on YouTube Music</title>
+    <defs>
+      <clipPath id="${id}-edge"><rect width="${width}" height="${height}" rx="10"/></clipPath>
+      ${portrait ? `<linearGradient id="${id}-fade" x2="0" y2="1"><stop offset=".37" stop-color="#0b0c12" stop-opacity="0"/><stop offset=".6" stop-color="#0b0c12" stop-opacity=".85"/><stop offset="1" stop-color="#0b0c12"/></linearGradient>` : `
+      <linearGradient id="${id}-tint" x2="1" y2=".75"><stop stop-color="${escape(color1)}"/><stop offset="1" stop-color="${escape(color2)}"/></linearGradient>
+      <linearGradient id="${id}-shade" x2="1" y2=".55"><stop stop-color="#0b0c16" stop-opacity=".26"/><stop offset=".52" stop-color="#0b0c16" stop-opacity=".78"/><stop offset="1" stop-color="#0b0c16" stop-opacity=".94"/></linearGradient>`}
+      ${record ? `<clipPath id="${id}-label"><circle cx="92" cy="98" r="38"/></clipPath>
+      <linearGradient id="${id}-disc" x2=".84" y2=".65"><stop stop-color="#111217"/><stop offset=".28" stop-color="#252730"/><stop offset=".42" stop-color="#64646d"/><stop offset=".53" stop-color="#1a1b22"/><stop offset=".8" stop-color="#0c0d12"/><stop offset="1" stop-color="#393b42"/></linearGradient>` : ""}
+    </defs>
+    <style>
+      @keyframes pulse { from { transform:scaleY(.5) } to { transform:scaleY(1) } }
+      @keyframes rotation { to { transform:rotate(360deg) } }
+      @media (prefers-reduced-motion:no-preference) {
+        .bar { transform-box:fill-box;transform-origin:center;animation:pulse 1s ease-in-out infinite alternate }
+        .spin { animation:rotation 10s linear infinite }
+      }
+    </style>
+    <g clip-path="url(#${id}-edge)"><rect width="${width}" height="${height}" fill="${paper}"/>${body}</g>
+    <rect x=".5" y=".5" width="${width - 1}" height="${height - 1}" rx="9.5" fill="none" stroke="#20201a" stroke-opacity=".17"/>
+  </svg>`;
 }
 
-function generateSvgContentVertical(
-  title: string,
-  author: string,
-  imgBase64Url: string,
-  color1: string,
-  color2: string,
-  barCount: number = 5,
-  barSpeed: number = 1
-): string {
-  logger.debug(`Generating vertical SVG content`);
-  const barsSvg = generateBarsSvg(color1, barCount, barSpeed);
-  const t = truncate(title, 16);
-  const a = truncate(author, 21);
-  const cacheBust = Date.now();
-
-  return `
-<svg width="200" height="250" xmlns="http://www.w3.org/2000/svg" data-cache-bust="${cacheBust}">
-  <defs>
-    <linearGradient id="grad1-${cacheBust}" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" style="stop-color:${color1};stop-opacity:1" />
-      <stop offset="100%" style="stop-color:${color2};stop-opacity:1" />
-    </linearGradient>
-    <filter id="shadow-${cacheBust}" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="3"/>
-      <feOffset dx="2" dy="2" result="offsetblur"/>
-      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
-    </filter>
-    <mask id="mask-${cacheBust}">
-      <rect x="25" y="25" width="150" height="150" rx="5" ry="5" fill="white"/>
-    </mask>
-  </defs>
-  <rect width="100%" height="100%" fill="url(#grad1-${cacheBust})" rx="15" ry="15"/>
-  <image href="${imgBase64Url}" x="25" y="25" height="150" width="150" mask="url(#mask-${cacheBust})"/>
-  <text x="100" y="200" font-family="Arial" font-size="20" fill="white" filter="url(#shadow-${cacheBust})" text-anchor="middle">${escape(t)}</text>
-  <text x="100" y="230" font-family="Arial" font-size="16" fill="white" filter="url(#shadow-${cacheBust})" text-anchor="middle">${escape(a)}</text>
-  ${barsSvg}
-</svg>`;
+export function generateSvgContent(title: string, artist: string, cover: string, first: string, second: string, bars = 12, speed = 0.8) {
+  return render("sleeve", title, artist, cover, first, second, bars, speed);
 }
-
-function generateRotatingVinylSvg(
-  song: string,
-  author: string,
-  thumbnail: string,
-  color1: string,
-  color2: string,
-  barCount: number = 10,
-  barSpeed: number = 1
-): string {
-  logger.debug(`Generating rotating vinyl SVG`);
-  const barsSvg = generateBarsSvg(color1, barCount, barSpeed);
-  const s = truncate(song, 22);
-  const a = truncate(author, 30);
-  const cacheBust = Date.now();
-
-  return `
-<svg width="500" height="200" xmlns="http://www.w3.org/2000/svg" data-cache-bust="${cacheBust}">
-  <defs>
-    <linearGradient id="grad1-${cacheBust}" x1="0%" y1="0%" x2="100%">
-      <stop offset="0%" style="stop-color:${color1};stop-opacity:1" />
-      <stop offset="100%" style="stop-color:${color2};stop-opacity:1" />
-    </linearGradient>
-    <filter id="shadow-${cacheBust}" x="-20%" y="-20%" width="140%" height="140%">
-      <feGaussianBlur in="SourceAlpha" stdDeviation="3"/>
-      <feOffset dx="2" dy="2" result="offsetblur"/>
-      <feMerge><feMergeNode/><feMergeNode in="SourceGraphic"/></feMerge>
-    </filter>
-    <pattern id="image-${cacheBust}" patternUnits="userSpaceOnUse" width="150" height="150">
-      <image href="${thumbnail}" x="0" y="0" width="150" height="150" preserveAspectRatio="xMidYMid slice"/>
-    </pattern>
-    <mask id="mask-${cacheBust}">
-      <circle cx="75" cy="75" r="75" fill="white"/>
-    </mask>
-  </defs>
-  <rect width="100%" height="100%" fill="url(#grad1-${cacheBust})" rx="15" ry="15"/>
-  <g transform="translate(25,25)">
-    <circle cx="75" cy="75" r="75" fill="url(#image-${cacheBust})" mask="url(#mask-${cacheBust})">
-      <animateTransform attributeName="transform" type="rotate" from="0 75 75" to="360 75 75" dur="5s" repeatCount="indefinite"/>
-    </circle>
-    <circle cx="75" cy="75" r="25" fill="white" fill-opacity="0.5"/>
-    <line x1="75" y1="0" x2="75" y2="50" stroke="white" stroke-width="2" stroke-opacity="0.7">
-      <animateTransform attributeName="transform" type="rotate" from="0 75 75" to="360 75 75" dur="5s" repeatCount="indefinite"/>
-    </line>
-    <circle cx="75" cy="75" r="5" fill="black"/>
-  </g>
-  <text x="200" y="70" font-family="Arial" font-size="24" fill="white" filter="url(#shadow-${cacheBust})">${escape(s)}</text>
-  <text x="200" y="100" font-family="Arial" font-size="18" fill="white" filter="url(#shadow-${cacheBust})">${escape(a)}</text>
-  ${barsSvg}
-</svg>`;
+export function generateSvgContentVertical(title: string, artist: string, cover: string, first: string, second: string, bars = 5, speed = 1) {
+  return render("portrait", title, artist, cover, first, second, bars, speed);
 }
-
-export { generateSvgContent, generateSvgContentVertical, generateRotatingVinylSvg, setAggressiveNoCacheHeaders };
+export function generateRotatingVinylSvg(title: string, artist: string, cover: string, first: string, second: string, bars = 10, speed = 1) {
+  return render("record", title, artist, cover, first, second, bars, speed);
+}

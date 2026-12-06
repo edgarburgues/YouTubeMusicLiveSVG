@@ -1,91 +1,31 @@
 import type { Request, Response } from "express";
-import { YTMusic } from "../ytmusic/ytmusic.js";
-import { logger } from "../utils/logger.js";
-import { generateSvgContent, generateSvgContentVertical, generateRotatingVinylSvg, setAggressiveNoCacheHeaders } from "../utils/svg_templates.js";
+import type { YTMusic } from "../ytmusic/ytmusic.js";
 import { getImageAndPalette } from "../utils/utils.js";
+import type { generateSvgContent } from "../utils/svg_templates.js";
 
-const ytmusic = new YTMusic();
+export function historyHandlers(client: YTMusic, loadImage = getImageAndPalette) {
+  let cover: { url: string; until: number; image: ReturnType<typeof loadImage> } | undefined;
 
-class YTMusicController {
-  static async getHistory(req: Request, res: Response) {
-    try {
-      const history = await ytmusic.getHistory();
-      setAggressiveNoCacheHeaders(res);
-      res.json(history);
-    } catch (error: any) {
-      logger.error(`Error fetching history: ${error.message}`);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  }
+  const first = async (res: Response) => {
+    const [track] = await client.getHistory();
+    if (!track) res.status(404).json({ error: "No video found in history" });
+    return track;
+  };
 
-  static async getFirstVideoFromHistory(req: Request, res: Response) {
-    try {
-      const history = await ytmusic.getHistory();
-      if (history.length > 0) {
-        setAggressiveNoCacheHeaders(res);
-        res.json(history[0]);
-      } else {
-        res.status(404).json({ error: "No video found in history" });
+  return {
+    history: async (_req: Request, res: Response) => { res.json(await client.getHistory()); },
+    first: async (_req: Request, res: Response) => {
+      const track = await first(res);
+      if (track) res.json(track);
+    },
+    svg: (render: typeof generateSvgContent) => async (_req: Request, res: Response) => {
+      const track = await first(res);
+      if (!track) return;
+      if (!cover || cover.url !== track.thumbnail || cover.until <= Date.now()) {
+        cover = { url: track.thumbnail, until: Date.now() + 60_000, image: loadImage(track.thumbnail) };
       }
-    } catch (error: any) {
-      logger.error(`Error fetching first video from history: ${error.message}`);
-      res.status(500).json({ error: "Internal Server Error" });
+      const { imgBase64Url, dominantColor1Hex, dominantColor2Hex } = await cover.image;
+      res.type("image/svg+xml").send(render(track.song, track.author, imgBase64Url, dominantColor1Hex, dominantColor2Hex));
     }
-  }
-
-  static async getSvg(req: Request, res: Response) {
-    try {
-      const history = await ytmusic.getHistory();
-      if (history.length === 0) return res.status(404).json({ error: "No video found in history" });
-
-      const first = history[0];
-      const { imgBase64Url, dominantColor1Hex, dominantColor2Hex } = await getImageAndPalette(first.thumbnail);
-      const svgContent = generateSvgContent(first.song, first.author, imgBase64Url, dominantColor1Hex, dominantColor2Hex);
-      
-      res.setHeader("Content-Type", "image/svg+xml");
-      setAggressiveNoCacheHeaders(res);
-      res.send(svgContent);
-    } catch (error: any) {
-      logger.error(`Error generating SVG: ${error.message}`);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  }
-
-  static async getSvgVertical(req: Request, res: Response) {
-    try {
-      const history = await ytmusic.getHistory();
-      if (history.length === 0) return res.status(404).json({ error: "No video found in history" });
-
-      const first = history[0];
-      const { imgBase64Url, dominantColor1Hex, dominantColor2Hex } = await getImageAndPalette(first.thumbnail);
-      const svgContent = generateSvgContentVertical(first.song, first.author, imgBase64Url, dominantColor1Hex, dominantColor2Hex);
-      
-      res.setHeader("Content-Type", "image/svg+xml");
-      setAggressiveNoCacheHeaders(res);
-      res.send(svgContent);
-    } catch (error: any) {
-      logger.error(`Error generating vertical SVG: ${error.message}`);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  }
-
-  static async getSvgVinyl(req: Request, res: Response) {
-    try {
-      const history = await ytmusic.getHistory();
-      if (history.length === 0) return res.status(404).json({ error: "No video found in history" });
-
-      const first = history[0];
-      const { imgBase64Url, dominantColor1Hex, dominantColor2Hex } = await getImageAndPalette(first.thumbnail);
-      const svgContent = generateRotatingVinylSvg(first.song, first.author, imgBase64Url, dominantColor1Hex, dominantColor2Hex);
-      
-      res.setHeader("Content-Type", "image/svg+xml");
-      setAggressiveNoCacheHeaders(res);
-      res.send(svgContent);
-    } catch (error: any) {
-      logger.error(`Error generating vinyl SVG: ${error.message}`);
-      res.status(500).json({ error: "Internal Server Error" });
-    }
-  }
+  };
 }
-
-export { YTMusicController };
